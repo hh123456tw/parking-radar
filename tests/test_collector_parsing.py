@@ -270,3 +270,70 @@ def test_fetch_feed_raises_when_both_formats_fail(monkeypatch):
     monkeypatch.setattr(collector, "fetch_xml", broken)
     with pytest.raises(RuntimeError, match="JSON 與 XML"):
         collector.fetch_feed("j", "x")
+
+
+def xml_static_payload(monkeypatch, body=None):
+    """以真實 XML 樣本（或改過的內容）跑 collector.fetch_xml，回傳 JSON 形狀的資料。"""
+    content = body if body is not None else fixture_bytes("taipei_static.xml")
+    monkeypatch.setattr(collector.requests, "get", lambda *_a, **_k: XmlResponse(content))
+    return collector.fetch_xml("https://example.test/TCMSV_alldesc.xml")
+
+
+def test_xml_two_digit_fare_times_give_exact_hourly_fee(monkeypatch):
+    """官方 XML 的時段是兩碼（08、22），整條管線必須算出單一時費，不可退回文字區間。"""
+    from fee_service import build_fee_summary
+
+    lots = collector.parse_static(xml_static_payload(monkeypatch), {"TPE0002"})
+    lot = next(row for row in lots if row["lot_id"] == "TPE0002")
+
+    night = build_fee_summary(lot["fare_rules_json"], lot["fee_info"],
+                              datetime.fromisoformat("2026-11-13T23:00:00+08:00"), "weekday")
+    assert (night["hourly_fee_value"], night["fee_confidence"]) == (40, "exact")
+    assert night["hourly_fee_label"] == "40 元／時"
+
+
+def test_xml_carries_twd97_and_converts_when_entrance_is_missing(monkeypatch):
+    """沒有入口座標的場站改用 TWD97 換算；TPE0002 換算點須在入口座標 50 m 內。"""
+    body = fixture_bytes("taipei_static.xml").replace(
+        b"<Xcod>25.0331</Xcod>", b"<Xcod></Xcod>")
+    payload = xml_static_payload(monkeypatch, body)
+    park = next(p for p in payload["data"]["park"] if p["id"] == "TPE0002")
+    assert (park["tw97x"], park["tw97y"]) == ("306711.6088", "2769568.898")
+
+    lot = next(row for row in collector.parse_static(payload, set()) if row["lot_id"] == "TPE0002")
+
+    assert lot["latitude"] == pytest.approx(25.0331, abs=0.0005)
+    assert lot["longitude"] == pytest.approx(121.5622, abs=0.0005)
+
+
+def test_twd97_origin_and_known_point():
+    """TM2 原點（東偏 250000、北距 0）必須是赤道上的 121°；臺北已知點對到入口座標。"""
+    assert collector.twd97_to_wgs84(250000, 0) == pytest.approx((0.0, 121.0), abs=1e-9)
+    assert collector.twd97_to_wgs84(302864.7812, 2771988.958) == pytest.approx(
+        (25.0552, 121.5242), abs=0.0005)
+
+
+@pytest.mark.parametrize("tw97", [
+    {"tw97x": "abc", "tw97y": "2769568.898"},
+    {"tw97x": "", "tw97y": ""},
+    {"tw97x": None, "tw97y": "2769568.898"},
+    {"tw97y": "2769568.898"},
+    {"tw97x": "nan", "tw97y": "2769568.898"},
+    {"tw97x": "0", "tw97y": "0"},
+    # 極大值會讓換算溢位，只能略過該場站，不可讓整批解析失敗。
+    {"tw97x": "1e200", "tw97y": "2769568.898"},
+    # 高雄附近的合法 TWD97，但不在臺北範圍。
+    {"tw97x": "180000", "tw97y": "2500000"},
+    # 經緯度誤填進 TWD97 欄位。
+    {"tw97x": "121.5622", "tw97y": "25.0331"},
+])
+def test_invalid_or_out_of_taipei_twd97_gives_no_coordinates(tw97):
+    raw = {"EntranceCoord": {"EntrancecoordInfo": []}, **tw97}
+    assert collector._entrance_coordinates(raw) == (None, None)
+
+
+def test_valid_entrance_wins_over_twd97():
+    """入口座標有效時以入口為準，不被場站中心的 TWD97 取代。"""
+    raw = {"EntranceCoord": {"EntrancecoordInfo": [{"Xcod": "25.05", "Ycod": "121.52"}]},
+           "tw97x": "306711.6088", "tw97y": "2769568.898"}
+    assert collector._entrance_coordinates(raw) == (25.05, 121.52)

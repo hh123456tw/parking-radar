@@ -3,6 +3,7 @@
 import argparse
 import json
 import logging
+import math
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -30,6 +31,7 @@ XML_FIELDS = {
     "ID": "id", "AREA": "area", "NAME": "name", "ADDRESS": "address",
     "TYPE2": "type2", "TOTALCAR": "totalcar", "PAYEX": "payex",
     "SERVICETIME": "serviceTime", "SUMMARY": "summary", "AVAILABLECAR": "availablecar",
+    "TW97X": "tw97x", "TW97Y": "tw97y",
 }
 logger = logging.getLogger(__name__)
 
@@ -54,17 +56,55 @@ def _to_int(value):
         return None
 
 
+def _in_taipei(latitude, longitude):
+    return 24.8 <= latitude <= 25.3 and 121.3 <= longitude <= 121.8
+
+
+def twd97_to_wgs84(x, y):
+    """TWD97 TM2（中央經線 121°、尺度 0.9999、東偏 250000 m、GRS80）反算成 WGS84 緯經度。
+
+    標準橫麥卡托反算（Snyder 1987 式 8-18 起）；臺北範圍內誤差遠小於 1 m。
+    """
+    a, f, k0 = 6378137.0, 1 / 298.257222101, 0.9999
+    e2 = f * (2 - f)
+    ep2 = e2 / (1 - e2)
+    m = y / k0
+    mu = m / (a * (1 - e2 / 4 - 3 * e2 ** 2 / 64 - 5 * e2 ** 3 / 256))
+    e1 = (1 - math.sqrt(1 - e2)) / (1 + math.sqrt(1 - e2))
+    phi1 = (mu + (3 * e1 / 2 - 27 * e1 ** 3 / 32) * math.sin(2 * mu)
+            + (21 * e1 ** 2 / 16 - 55 * e1 ** 4 / 32) * math.sin(4 * mu)
+            + (151 * e1 ** 3 / 96) * math.sin(6 * mu))
+    sin1, cos1, tan1 = math.sin(phi1), math.cos(phi1), math.tan(phi1)
+    c1 = ep2 * cos1 ** 2
+    t1 = tan1 ** 2
+    n1 = a / math.sqrt(1 - e2 * sin1 ** 2)
+    r1 = a * (1 - e2) / (1 - e2 * sin1 ** 2) ** 1.5
+    d = (x - 250000.0) / (n1 * k0)
+    latitude = phi1 - (n1 * tan1 / r1) * (
+        d ** 2 / 2 - (5 + 3 * t1 + 10 * c1 - 4 * c1 ** 2 - 9 * ep2) * d ** 4 / 24
+        + (61 + 90 * t1 + 298 * c1 + 45 * t1 ** 2 - 252 * ep2 - 3 * c1 ** 2) * d ** 6 / 720)
+    longitude = math.radians(121) + (
+        d - (1 + 2 * t1 + c1) * d ** 3 / 6
+        + (5 - 2 * c1 + 28 * t1 - 3 * c1 ** 2 + 8 * ep2 + 24 * t1 ** 2) * d ** 5 / 120) / cos1
+    return math.degrees(latitude), math.degrees(longitude)
+
+
 def _entrance_coordinates(raw):
-    """讀取第一個入口 WGS84 座標；格式不完整時回傳兩個 None。"""
-    items = raw.get("EntranceCoord", {}).get("EntrancecoordInfo", [])
-    if not items:
-        return None, None
+    """讀取第一個入口 WGS84 座標；缺漏或超出臺北時改用 TWD97 換算，都無效才回傳兩個 None。"""
+    items = (raw.get("EntranceCoord") or {}).get("EntrancecoordInfo") or []
     try:
         latitude = float(items[0]["Xcod"])
         longitude = float(items[0]["Ycod"])
-    except (KeyError, TypeError, ValueError):
+        if _in_taipei(latitude, longitude):
+            return latitude, longitude
+    except (IndexError, KeyError, TypeError, ValueError):
+        pass
+    # 官方約 144 個即時場站沒有可用入口座標，但都有 TWD97；不換算就永遠搜不到。
+    try:
+        latitude, longitude = twd97_to_wgs84(float(raw["tw97x"]), float(raw["tw97y"]))
+    except (KeyError, TypeError, ValueError, OverflowError):
         return None, None
-    if not (24.8 <= latitude <= 25.3 and 121.3 <= longitude <= 121.8):
+    if not _in_taipei(latitude, longitude):
         return None, None
     return latitude, longitude
 
