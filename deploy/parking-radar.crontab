@@ -5,3 +5,5 @@
 17 3 * * * cd /opt/parking-hell && /opt/parking-hell/.venv/bin/python analytics_cleanup.py >> /opt/parking-hell/analytics-cleanup.log 2>&1
 # 每天 03:23（臺北）先封存再刪除過期快照。
 23 19 * * * cd /opt/parking-hell && /opt/parking-hell/.venv/bin/python snapshot_cleanup.py >> /opt/parking-hell/snapshot-cleanup.log 2>&1
+# 健康檢查（預設停用，通知管道決定後再啟用）：每 10 分鐘輸出一行 JSON，失敗時 exit 1。
+# */10 * * * * cd /opt/parking-hell && /opt/parking-hell/.venv/bin/python healthcheck.py >> /opt/parking-hell/healthcheck.log 2>&1

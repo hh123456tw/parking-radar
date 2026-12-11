@@ -199,6 +199,7 @@ flask --app app run --debug
 - [deploy/install-nginx.sh](deploy/install-nginx.sh)：通過 `nginx -t` 才 reload，失敗還原舊設定。
 - [deploy/install-deploy-user.sh](deploy/install-deploy-user.sh)：建立 CD 專用的 `deploy` 使用者與 sudo 白名單；`deploy.sh` 修改後需重新執行。
 - [deploy/parking-radar.crontab](deploy/parking-radar.crontab)：資料收集與每日清理排程。
+- [healthcheck.py](healthcheck.py)：檢查資料新鮮度、collector 心跳、座標與費率覆蓋率，輸出一行 JSON（失敗 exit 1）；crontab 內對應那行預設註解。
 
 兩支 install 腳本以 root 安裝檔案，來源不能是 `/opt/parking-hell*`（那是 parking 可改寫的上傳內容，腳本會拒絕）。管理者先在 root 目錄取得已核對過的版本，再從那裡執行：
 
