@@ -214,7 +214,8 @@ def test_geocode_miss_records_request_id_and_failed_geocode(monkeypatch):
     assert written[0]["outcome_code"] == "failed_geocode"
 
 
-def test_gemini_failure_records_failed_internal_only_with_consent(monkeypatch):
+def test_gemini_failure_records_failed_ai_only_with_consent(monkeypatch, caplog):
+    """AI 服務失敗要有獨立的 failed_ai 結果碼，並留下一筆含錯誤文字的警告。"""
     app = make_analytics_app(monkeypatch)
     written = []
     app.extensions["analytics_writer"] = written.append
@@ -234,8 +235,13 @@ def test_gemini_failure_records_failed_internal_only_with_consent(monkeypatch):
     assert consented.status_code == 503
     assert body["fallback"] == "manual"
     UUID(body["request_id"])
-    assert [event["outcome_code"] for event in written] == ["failed_internal"]
+    assert [event["outcome_code"] for event in written] == ["failed_ai"]
     assert no_consent.status_code == 503
+    warnings = [record for record in caplog.records
+                if record.levelname == "WARNING"
+                and "intent_service_failed" in record.getMessage()]
+    assert len(warnings) == 2
+    assert "Gemini 尚未設定" in warnings[0].getMessage()
 
 
 def test_no_ranked_candidates_records_failed_no_candidates(monkeypatch):
@@ -593,8 +599,23 @@ def test_terminal_events_use_elapsed_helper_for_duration(monkeypatch):
     assert [event["duration_ms"] for event in written] == [1234] * 5
     assert [event["outcome_code"] for event in written] == [
         "success", "failed_validation", "failed_geocode",
-        "failed_internal", "failed_internal",
+        "failed_ai", "failed_internal",
     ]
+
+
+@pytest.mark.parametrize("enabled, expected", [(True, 1), (False, 0)])
+def test_query_analytics_obeys_kill_switch(monkeypatch, enabled, expected):
+    """總開關關閉時，即使瀏覽器已同意，查詢也不得寫入任何分析資料。"""
+    app = make_analytics_app(monkeypatch, ANALYTICS_ENABLED=enabled)
+    written = []
+    for name in ("writer", "detail_writer", "recommendation_writer"):
+        app.extensions[f"analytics_{name}"] = written.append
+
+    response = app.test_client().post(
+        "/api/query", json=[1], headers=analytics_headers())
+
+    assert response.status_code == 400
+    assert len(written) == expected
 
 
 def test_write_analytics_safely_tolerates_missing_event_type(monkeypatch, caplog):

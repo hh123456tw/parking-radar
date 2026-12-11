@@ -22,7 +22,7 @@ SOURCES = frozenset({"direct", "shared", "installed_pwa", "unknown"})
 OUTCOME_CODES = frozenset({
     "success", "degraded_gemini_fallback", "degraded_stale_data",
     "failed_validation", "failed_geocode", "failed_no_candidates",
-    "failed_database", "failed_internal",
+    "failed_database", "failed_internal", "failed_ai",
 })
 NAVIGATION_OBSERVATION_HOURS = 24
 TAIPEI_TZ = ZoneInfo("Asia/Taipei")

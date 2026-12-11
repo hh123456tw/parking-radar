@@ -397,8 +397,11 @@ def run_query(payload, trace, started, *, session_state, client_version,
         trace["parsed"] = parsed
     except IntentServiceError as exc:
         trace["error_stage"] = "parse"
+        # AI 服務失敗要和程式錯誤分開計數，並留下 journal 紀錄。
+        logger.warning("intent_service_failed error=%s cause=%s", exc,
+                       type(exc.__cause__).__name__)
         return QueryOutcome({"error": str(exc), "fallback": "manual"}, 503,
-                            "failed_internal")
+                            "failed_ai")
     except (KeyError, TypeError, ValueError) as exc:
         trace["error_stage"] = "parse"
         return QueryOutcome({"error": str(exc)}, 400, "failed_validation")

@@ -372,3 +372,15 @@ def test_per_entry_words_in_next_clause_do_not_hide_daily_cap():
     result = build_fee_summary(
         None, "小型車當日最高200元，機械車位每次另收50元，月租4000元", day(), "weekday")
     assert result["daily_cap_label"] == "200 元"
+
+
+def test_weekend_only_rule_is_not_the_weekday_price():
+    """結構化規則會忽略 WeekType；週末限定的 50 元不可變成週三晚上的精確價格。"""
+    fare = rules(
+        {"ParkingType": "C", "RateType": "1", "WeekType": "1,2,3,4,5",
+         "ChargeableSTime": "08", "ChargeableETime": "20", "ParkingRates": "30"},
+        {"ParkingType": "C", "RateType": "1", "WeekType": "6,7",
+         "ChargeableSTime": "00", "ChargeableETime": "24", "ParkingRates": "50"},
+    )
+    result = build_fee_summary(fare, None, day("2026-12-09T21:00:00+08:00"), "weekday")
+    assert result["hourly_fee_value"] is None and result["fee_confidence"] != "exact"
