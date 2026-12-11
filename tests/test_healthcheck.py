@@ -217,3 +217,112 @@ def test_main_still_reports_when_close_fails_after_timeout(monkeypatch, capsys):
     monkeypatch.setattr(healthcheck, "_connect", lambda: conn)
     assert healthcheck.main() == 1
     assert json.loads(capsys.readouterr().out)["ok"] is False
+
+
+TOKEN = "123456:SECRET-token"
+
+
+@pytest.fixture(autouse=True)
+def no_telegram_env(monkeypatch):
+    # config 會載入本機 .env；測試不得用真的 token 發出訊息。
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
+
+
+@pytest.fixture
+def telegram(monkeypatch, tmp_path):
+    state = tmp_path / "state.json"
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", TOKEN)
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "42")
+    monkeypatch.setenv("HEALTHCHECK_STATE_FILE", str(state))
+    sent = []
+
+    class Response:
+        def raise_for_status(self):
+            pass
+
+    def post(url, json, timeout):
+        sent.append({"url": url, "text": json["text"], "chat_id": json["chat_id"]})
+        return Response()
+    monkeypatch.setattr(healthcheck.requests, "post", post)
+    return sent, state
+
+
+def report(*failing):
+    checks = [{"name": "data_freshness_min", "ok": "data_freshness_min" not in failing,
+               "value": 120.0, "threshold": 60},
+              {"name": "calendar_file", "ok": "calendar_file" not in failing,
+               "value": "/x/2026.json", "threshold": "exists"}]
+    return {"ok": not failing, "checks": checks}
+
+
+def test_alert_dedup_repeat_and_recovery(telegram):
+    sent, _state = telegram
+    healthcheck.notify(report("data_freshness_min"), NOW)
+    assert len(sent) == 1 and "data_freshness_min：120.0（門檻 60）" in sent[0]["text"]
+    assert "calendar_file" not in sent[0]["text"] and sent[0]["chat_id"] == "42"
+
+    healthcheck.notify(report("data_freshness_min"), NOW + timedelta(minutes=15))
+    healthcheck.notify(report("data_freshness_min"), NOW + timedelta(hours=5, minutes=59))
+    assert len(sent) == 1
+
+    healthcheck.notify(report("data_freshness_min"), NOW + timedelta(hours=6))
+    assert len(sent) == 2
+
+    healthcheck.notify(report("data_freshness_min", "calendar_file"),
+                       NOW + timedelta(hours=6, minutes=15))
+    assert len(sent) == 3 and "calendar_file" in sent[2]["text"]
+
+    healthcheck.notify(report(), NOW + timedelta(hours=7))
+    healthcheck.notify(report(), NOW + timedelta(hours=20))
+    assert len(sent) == 4 and sent[3]["text"] == "停車雷達健康檢查已恢復"
+
+
+def test_first_run_all_ok_sends_nothing(telegram):
+    sent, _state = telegram
+    healthcheck.notify(report(), NOW)
+    assert sent == []
+
+
+@pytest.mark.parametrize("missing", ["TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"])
+def test_missing_env_sends_nothing(telegram, monkeypatch, missing):
+    sent, state = telegram
+    monkeypatch.delenv(missing)
+    healthcheck.notify(report("data_freshness_min"), NOW)
+    assert sent == [] and not state.exists()
+
+
+@pytest.mark.parametrize("content", ["{not json", '{"failing": []}',
+                                     '{"failing": [], "alerted_at": "2026-12-12T00:00:00"}'])
+def test_corrupt_state_file_is_first_run(telegram, content):
+    sent, state = telegram
+    state.write_text(content, encoding="utf-8")
+    healthcheck.notify(report("data_freshness_min"), NOW)
+    assert len(sent) == 1
+    assert json.loads(state.read_text(encoding="utf-8"))["failing"] == ["data_freshness_min"]
+
+
+def test_send_failure_keeps_exit_code_and_hides_token(telegram, monkeypatch, capsys):
+    _sent, state = telegram
+
+    def fail(url, json, timeout):
+        raise healthcheck.requests.ConnectionError(f"cannot reach {url}")
+    monkeypatch.setattr(healthcheck.requests, "post", fail)
+
+    class FixedNow(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW
+    monkeypatch.setattr(healthcheck, "datetime", FixedNow)
+    patch_times(monkeypatch, snapshot_age=999)
+    monkeypatch.setattr(healthcheck, "_connect", lambda: FakeConnection(lots()))
+    assert healthcheck.main() == 1
+    out, err = capsys.readouterr()
+    assert json.loads(out)["ok"] is False
+    assert "telegram alert failed" in err and "<redacted>" in err
+    assert TOKEN not in out and TOKEN not in err
+    # 沒發成功就不記狀態，下一輪會重試。
+    assert not state.exists()
+
+    patch_times(monkeypatch)
+    assert healthcheck.main() == 0

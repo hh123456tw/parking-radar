@@ -2,11 +2,13 @@
 
 import contextlib
 import json
+import os
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pymysql
+import requests
 
 import calendar_service
 import database
@@ -28,6 +30,11 @@ FEE_PROBE_ARRIVAL = datetime(2026, 12, 9, 12, 0, tzinfo=TAIPEI)
 # MySQL 卡住時，每個查詢最多等這麼久，cron 才看得到 exit 1。
 DB_TIMEOUT_SECONDS = 10
 CALENDAR_DIR = Path(__file__).resolve().parent / calendar_service.CALENDAR_DIR
+# 放在 /opt/parking-hell 外：每次部署都會換掉那個目錄，狀態會遺失而重複通知。
+DEFAULT_STATE_FILE = "/var/tmp/parking-radar-healthcheck.json"
+# 同一組失敗持續時，每 6 小時提醒一次。
+ALERT_REPEAT = timedelta(hours=6)
+TELEGRAM_TIMEOUT_SECONDS = 10
 
 _REALTIME_LOTS_SQL = (
     "SELECT latitude IS NOT NULL AND longitude IS NOT NULL AS has_coords, "
@@ -118,21 +125,68 @@ def run_checks(connection, now=None):
     return checks
 
 
+def _alert_text(failing_checks):
+    if not failing_checks:
+        return "停車雷達健康檢查已恢復"
+    lines = [f"- {c['name']}：{c['value']}（門檻 {c['threshold']}）" for c in failing_checks]
+    return "停車雷達健康檢查失敗：\n" + "\n".join(lines)
+
+
+def _load_state(path):
+    """讀不到或格式壞掉都當作第一次執行。"""
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+        alerted_at = datetime.fromisoformat(state["alerted_at"])
+        # 沒有時區的時間無法和 now 相減，視同壞檔。
+        if alerted_at.tzinfo is None:
+            raise ValueError("naive alerted_at")
+        return list(state["failing"]), alerted_at
+    except Exception:
+        return [], None
+
+
+def notify(report, now):
+    """失敗組合改變或持續失敗滿 6 小時才發 Telegram；發送失敗只寫 stderr，不影響結果。"""
+    token, chat_id = os.getenv("TELEGRAM_BOT_TOKEN"), os.getenv("TELEGRAM_CHAT_ID")
+    if not (token and chat_id):
+        return
+    path = Path(os.getenv("HEALTHCHECK_STATE_FILE") or DEFAULT_STATE_FILE)
+    failing_checks = [c for c in report["checks"] if not c["ok"]]
+    failing = sorted(c["name"] for c in failing_checks)
+    last_failing, alerted_at = _load_state(path)
+    repeat_due = failing and (alerted_at is None or now - alerted_at >= ALERT_REPEAT)
+    if failing == last_failing and not repeat_due:
+        return
+    try:
+        response = requests.post(
+            f"https://api.telegram.org/bot{token}/sendMessage",
+            json={"chat_id": chat_id, "text": _alert_text(failing_checks)},
+            timeout=TELEGRAM_TIMEOUT_SECONDS,
+        )
+        response.raise_for_status()
+        path.write_text(json.dumps({"failing": failing, "alerted_at": now.isoformat()}),
+                        encoding="utf-8")
+    except Exception as exc:
+        # requests 的錯誤訊息含完整 URL，必須先遮住 token 才能輸出。
+        print(f"telegram alert failed: {str(exc).replace(token, '<redacted>')}", file=sys.stderr)
+
+
 def main():
+    now = datetime.now(timezone.utc)
     try:
         connection = _connect()
     except Exception as exc:
         checks = [_check("database_connection", False, f"error: {exc}", "connect")]
     else:
         try:
-            checks = run_checks(connection)
+            checks = run_checks(connection, now)
         finally:
             # 讀取逾時後 pymysql 已強制關閉連線，再 close 會丟例外而吞掉報告。
             with contextlib.suppress(Exception):
                 connection.close()
     report = {"ok": all(c["ok"] for c in checks), "checks": checks}
-    # 之後要發通知，只需在這一行後面轉送 report（email / Telegram / healthchecks.io）。
     print(json.dumps(report, ensure_ascii=False))
+    notify(report, now)
     return 0 if report["ok"] else 1
 
 
