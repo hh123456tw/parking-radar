@@ -23,8 +23,8 @@ MAX_HEARTBEAT_AGE_MIN = 30
 MIN_COORDINATE_SHARE = 0.85
 # 目前 1267；XML 少了 <PARK> 時全部變成非即時，查詢回 200 但 0 筆，1000 留緩衝給正常增減。
 MIN_REALTIME_LOT_COUNT = 1000
-# placeholder：待量測正式環境的 fee_resolvable_share 後設定；0.0 只擋住完全沒有場站。
-MIN_FEE_RESOLVABLE_SHARE = 0.0
+# 2026-12-12 正式環境實測 0.9353；費率文字格式一改就會大幅下降，0.80 留緩衝給正常增減。
+MIN_FEE_RESOLVABLE_SHARE = 0.80
 # 固定以平日（週三）中午估價，結果不隨執行時間變動。
 FEE_PROBE_ARRIVAL = datetime(2026, 12, 9, 12, 0, tzinfo=TAIPEI)
 # MySQL 卡住時，每個查詢最多等這麼久，cron 才看得到 exit 1。
