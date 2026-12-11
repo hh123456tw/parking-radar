@@ -21,8 +21,8 @@ MAX_DATA_AGE_MIN = 60
 MAX_HEARTBEAT_AGE_MIN = 30
 # 目前 88.6%；TWD97 修正後約 100%，低於 85% 代表座標又大量遺失。
 MIN_COORDINATE_SHARE = 0.85
-# 目前 1267；XML 少了 <PARK> 時全部變成非即時，查詢回 200 但 0 筆，1000 留緩衝給正常增減。
-MIN_REALTIME_LOT_COUNT = 1000
+# 正式環境 2026-12-04～12-11 每輪 1042～1120 場有新快照，12-12 近 60 分鐘 1073 場。
+MIN_REALTIME_LOT_COUNT = 900
 # 2026-12-12 正式環境實測 0.9353；費率文字格式一改就會大幅下降，0.80 留緩衝給正常增減。
 MIN_FEE_RESOLVABLE_SHARE = 0.80
 # 固定以平日（週三）中午估價，結果不隨執行時間變動。
@@ -39,6 +39,11 @@ TELEGRAM_TIMEOUT_SECONDS = 10
 _REALTIME_LOTS_SQL = (
     "SELECT latitude IS NOT NULL AND longitude IS NOT NULL AS has_coords, "
     "fare_rules_json, fee_info FROM parking_lots WHERE supports_realtime = TRUE"
+)
+# 靜態旗標不會因快照停更而改變；以官方時間仍新鮮的場站數判斷即時資料是否真的在進來。
+_FRESH_LOTS_SQL = (
+    "SELECT COUNT(DISTINCT lot_id) AS fresh_lots FROM parking_snapshots "
+    "WHERE source_updated_at >= UTC_TIMESTAMP() - INTERVAL %s MINUTE"
 )
 
 
@@ -84,9 +89,11 @@ def _lot_checks(connection):
     with connection.cursor() as cursor:
         cursor.execute(_REALTIME_LOTS_SQL)
         rows = list(cursor.fetchall())
+        cursor.execute(_FRESH_LOTS_SQL, (MAX_DATA_AGE_MIN,))
+        fresh = list(cursor.fetchall())[0]["fresh_lots"]
     total = len(rows)
     return [
-        _check("realtime_lot_count", total >= MIN_REALTIME_LOT_COUNT, total,
+        _check("realtime_lot_count", fresh >= MIN_REALTIME_LOT_COUNT, fresh,
                MIN_REALTIME_LOT_COUNT),
         _share_check("coordinate_share", sum(bool(r["has_coords"]) for r in rows),
                      total, MIN_COORDINATE_SHARE),
@@ -97,9 +104,10 @@ def _lot_checks(connection):
 
 def _calendar_check(now):
     # 只要求當年：明年的行事曆政府年底才公布，提早要求會誤報。
-    name = f"{now.astimezone(TAIPEI).year}.json"
-    return _check("calendar_file", (CALENDAR_DIR / name).is_file(),
-                  str(CALENDAR_DIR / name), "exists")
+    # 空檔、[] 或壞檔會讓 calendar_service 默默退回平日週末；用同一段程式讀出資料列才算通過。
+    path = CALENDAR_DIR / f"{now.astimezone(TAIPEI).year}.json"
+    return _check("calendar_file", bool(calendar_service._load_rows(path)),
+                  str(path), "at least 1 row")
 
 
 def run_checks(connection, now=None):

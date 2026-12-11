@@ -1,6 +1,7 @@
 """healthcheck 測試：每項檢查的通過、失敗與資料庫錯誤。"""
 
 import json
+import sqlite3
 from datetime import datetime, timedelta, timezone
 
 import pymysql
@@ -13,14 +14,17 @@ NOW = datetime(2026, 12, 12, 12, 0, tzinfo=timezone.utc)
 
 
 class FakeCursor:
-    def __init__(self, rows, error=None):
-        self.rows, self.error = rows, error
+    def __init__(self, rows, error=None, fresh=None):
+        self.rows, self.error, self.fresh, self.sql = rows, error, fresh, ""
 
     def execute(self, sql, params=None):
         if self.error:
             raise self.error
+        self.sql = sql
 
     def fetchall(self):
+        if "parking_snapshots" in self.sql:
+            return [{"fresh_lots": self.fresh}]
         return self.rows
 
     def __enter__(self):
@@ -31,11 +35,14 @@ class FakeCursor:
 
 
 class FakeConnection:
-    def __init__(self, rows, error=None):
+    """fresh 是近 60 分鐘有新快照的場站數；預設等於靜態即時場站數。"""
+
+    def __init__(self, rows, error=None, fresh=None):
         self.rows, self.error, self.closed = rows, error, False
+        self.fresh = len(rows) if fresh is None else fresh
 
     def cursor(self):
-        return FakeCursor(self.rows, self.error)
+        return FakeCursor(self.rows, self.error, self.fresh)
 
     def close(self):
         self.closed = True
@@ -59,7 +66,8 @@ def lots(total=1200, coords=None, priced=None):
 
 @pytest.fixture(autouse=True)
 def calendar_dir(tmp_path, monkeypatch):
-    (tmp_path / "2026.json").write_text("[]", encoding="utf-8")
+    (tmp_path / "2026.json").write_text(
+        '[{"date": "20261212", "isHoliday": true}]', encoding="utf-8")
     monkeypatch.setattr(healthcheck, "CALENDAR_DIR", tmp_path)
     return tmp_path
 
@@ -102,11 +110,54 @@ def test_coordinate_share(monkeypatch, coords, ok):
     assert check["coordinate_share"]["ok"] is ok
 
 
-@pytest.mark.parametrize("total,ok", [(1267, True), (1000, True), (999, False), (0, False)])
-def test_realtime_lot_count(monkeypatch, total, ok):
+@pytest.mark.parametrize("fresh,ok", [(1073, True), (900, True), (899, False), (0, False)])
+def test_realtime_lot_count_counts_fresh_snapshots(monkeypatch, fresh, ok):
     patch_times(monkeypatch)
-    check = by_name(healthcheck.run_checks(FakeConnection(lots(total)), NOW))
-    assert check["realtime_lot_count"]["ok"] is ok and check["realtime_lot_count"]["value"] == total
+    check = by_name(healthcheck.run_checks(FakeConnection(lots(), fresh=fresh), NOW))
+    assert check["realtime_lot_count"]["ok"] is ok and check["realtime_lot_count"]["value"] == fresh
+
+
+def sqlite_connection(fresh, stale):
+    """真的執行 healthcheck 的 SQL：MySQL 的 UTC_TIMESTAMP() 換成 sqlite 的 datetime('now')。"""
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.executescript(
+        "CREATE TABLE parking_lots (lot_id TEXT, supports_realtime BOOLEAN, latitude REAL,"
+        " longitude REAL, fare_rules_json TEXT, fee_info TEXT);"
+        "CREATE TABLE parking_snapshots (lot_id TEXT, source_updated_at TEXT);")
+    db.executemany("INSERT INTO parking_lots VALUES (?, TRUE, 25.03, 121.56, NULL, ?)",
+                   [(str(i), EXACT) for i in range(fresh + stale)])
+    now = datetime.now(timezone.utc)
+    for i in range(fresh + stale):
+        age = timedelta(minutes=5) if i < fresh else timedelta(hours=4)
+        db.execute("INSERT INTO parking_snapshots VALUES (?, ?)",
+                   (str(i), (now - age).strftime("%Y-%m-%d %H:%M:%S")))
+
+    class Cursor:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def execute(self, sql, params=()):
+            sql = sql.replace("UTC_TIMESTAMP() - INTERVAL %s MINUTE",
+                              "datetime('now', '-' || ? || ' minutes')")
+            self.result = db.execute(sql, params)
+
+        def fetchall(self):
+            return [dict(row) for row in self.result.fetchall()]
+
+    return type("Conn", (), {"cursor": lambda _self: Cursor()})()
+
+
+@pytest.mark.parametrize("fresh,stale,ok", [(1, 1199, False), (1073, 127, True)])
+def test_stale_snapshots_fail_although_static_flags_say_realtime(monkeypatch, fresh, stale, ok):
+    # 1200 場都標成即時，但只有 1 場有新快照：靜態旗標會誤判為正常。
+    patch_times(monkeypatch)
+    check = by_name(healthcheck.run_checks(sqlite_connection(fresh, stale),
+                                           datetime.now(timezone.utc)))["realtime_lot_count"]
+    assert check["value"] == fresh and check["ok"] is ok
 
 
 def test_fee_resolvable_share_counts_what_users_see(monkeypatch):
@@ -146,6 +197,15 @@ def test_calendar_file_missing_fails(monkeypatch, calendar_dir):
     (calendar_dir / "2026.json").unlink()
     check = by_name(healthcheck.run_checks(FakeConnection(lots()), NOW))["calendar_file"]
     assert not check["ok"] and check["value"].endswith("2026.json")
+
+
+@pytest.mark.parametrize("content", ["[]", "<<<garbage", ""])
+def test_calendar_file_without_rows_fails(monkeypatch, calendar_dir, content):
+    # 這些內容會讓 calendar_service 默默退回只分平日週末。
+    patch_times(monkeypatch)
+    (calendar_dir / "2026.json").write_text(content, encoding="utf-8")
+    check = by_name(healthcheck.run_checks(FakeConnection(lots()), NOW))["calendar_file"]
+    assert not check["ok"]
 
 
 def test_calendar_year_follows_taipei_not_utc(monkeypatch):
