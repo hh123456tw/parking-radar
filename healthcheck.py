@@ -1,10 +1,17 @@
 """以 parking 身分在 VM 執行的健康檢查：印出一行 JSON，全部通過回傳 0，否則 1。"""
 
+import contextlib
 import json
 import sys
 from datetime import datetime, timezone
+from pathlib import Path
 
+import pymysql
+
+import calendar_service
 import database
+from config import Config
+from fee_service import TAIPEI, build_fee_summary
 
 # 官方資料凍結過 25 天；快照每 15 分鐘寫一次，60 分鐘足以容忍數次失敗。
 MAX_DATA_AGE_MIN = 60
@@ -12,15 +19,32 @@ MAX_DATA_AGE_MIN = 60
 MAX_HEARTBEAT_AGE_MIN = 30
 # 目前 88.6%；TWD97 修正後約 100%，低於 85% 代表座標又大量遺失。
 MIN_COORDINATE_SHARE = 0.85
-# 費率格式曾無聲改版，結構化費率低於一半就是解析壞了。
-MIN_STRUCTURED_FARE_SHARE = 0.50
+# 目前 1267；XML 少了 <PARK> 時全部變成非即時，查詢回 200 但 0 筆，1000 留緩衝給正常增減。
+MIN_REALTIME_LOT_COUNT = 1000
+# placeholder：待量測正式環境的 fee_resolvable_share 後設定；0.0 只擋住完全沒有場站。
+MIN_FEE_RESOLVABLE_SHARE = 0.0
+# 固定以平日（週三）中午估價，結果不隨執行時間變動。
+FEE_PROBE_ARRIVAL = datetime(2026, 12, 9, 12, 0, tzinfo=TAIPEI)
+# MySQL 卡住時，每個查詢最多等這麼久，cron 才看得到 exit 1。
+DB_TIMEOUT_SECONDS = 10
+CALENDAR_DIR = Path(__file__).resolve().parent / calendar_service.CALENDAR_DIR
 
-_LOT_SHARES_SQL = (
-    "SELECT COUNT(*) AS total, "
-    "COALESCE(SUM(latitude IS NOT NULL AND longitude IS NOT NULL), 0) AS with_coords, "
-    "COALESCE(SUM(fare_rules_json IS NOT NULL), 0) AS with_fares "
-    "FROM parking_lots WHERE supports_realtime = TRUE"
+_REALTIME_LOTS_SQL = (
+    "SELECT latitude IS NOT NULL AND longitude IS NOT NULL AS has_coords, "
+    "fare_rules_json, fee_info FROM parking_lots WHERE supports_realtime = TRUE"
 )
+
+
+def _connect():
+    """與 database.get_connection 相同設定，另加連線與讀寫逾時。"""
+    return pymysql.connect(
+        host=Config.MYSQL_HOST, port=Config.MYSQL_PORT,
+        user=Config.MYSQL_USER, password=Config.MYSQL_PASSWORD,
+        database=Config.MYSQL_DATABASE, charset="utf8mb4",
+        cursorclass=pymysql.cursors.DictCursor, autocommit=False,
+        connect_timeout=DB_TIMEOUT_SECONDS, read_timeout=DB_TIMEOUT_SECONDS,
+        write_timeout=DB_TIMEOUT_SECONDS,
+    )
 
 
 def _check(name, ok, value, threshold):
@@ -42,6 +66,35 @@ def _share_check(name, part, total, minimum):
     return _check(name, share is not None and share >= minimum, share, minimum)
 
 
+def _shows_price(lot):
+    """使用者看得到價格：單一時費或價格範圍。"""
+    summary = build_fee_summary(
+        lot["fare_rules_json"], lot["fee_info"], FEE_PROBE_ARRIVAL, "weekday")
+    return summary["hourly_fee_value"] is not None or summary["fee_confidence"] == "range"
+
+
+def _lot_checks(connection):
+    with connection.cursor() as cursor:
+        cursor.execute(_REALTIME_LOTS_SQL)
+        rows = list(cursor.fetchall())
+    total = len(rows)
+    return [
+        _check("realtime_lot_count", total >= MIN_REALTIME_LOT_COUNT, total,
+               MIN_REALTIME_LOT_COUNT),
+        _share_check("coordinate_share", sum(bool(r["has_coords"]) for r in rows),
+                     total, MIN_COORDINATE_SHARE),
+        _share_check("fee_resolvable_share", sum(_shows_price(r) for r in rows),
+                     total, MIN_FEE_RESOLVABLE_SHARE),
+    ]
+
+
+def _calendar_check(now):
+    # 只要求當年：明年的行事曆政府年底才公布，提早要求會誤報。
+    name = f"{now.astimezone(TAIPEI).year}.json"
+    return _check("calendar_file", (CALENDAR_DIR / name).is_file(),
+                  str(CALENDAR_DIR / name), "exists")
+
+
 def run_checks(connection, now=None):
     """回傳檢查結果清單；任何資料庫錯誤都轉成 ok=false，不丟例外。"""
     now = now or datetime.now(timezone.utc)
@@ -55,31 +108,28 @@ def run_checks(connection, now=None):
         except Exception as exc:
             checks.append(_check(name, False, f"error: {exc}", limit))
     try:
-        with connection.cursor() as cursor:
-            cursor.execute(_LOT_SHARES_SQL)
-            row = cursor.fetchall()[0]
-        total = int(row["total"])
-        checks.append(_share_check(
-            "coordinate_share", int(row["with_coords"]), total, MIN_COORDINATE_SHARE))
-        checks.append(_share_check(
-            "structured_fare_share", int(row["with_fares"]), total, MIN_STRUCTURED_FARE_SHARE))
+        checks.extend(_lot_checks(connection))
     except Exception as exc:
-        for name, limit in (("coordinate_share", MIN_COORDINATE_SHARE),
-                            ("structured_fare_share", MIN_STRUCTURED_FARE_SHARE)):
+        for name, limit in (("realtime_lot_count", MIN_REALTIME_LOT_COUNT),
+                            ("coordinate_share", MIN_COORDINATE_SHARE),
+                            ("fee_resolvable_share", MIN_FEE_RESOLVABLE_SHARE)):
             checks.append(_check(name, False, f"error: {exc}", limit))
+    checks.append(_calendar_check(now))
     return checks
 
 
 def main():
     try:
-        connection = database.get_connection()
+        connection = _connect()
     except Exception as exc:
         checks = [_check("database_connection", False, f"error: {exc}", "connect")]
     else:
         try:
             checks = run_checks(connection)
         finally:
-            connection.close()
+            # 讀取逾時後 pymysql 已強制關閉連線，再 close 會丟例外而吞掉報告。
+            with contextlib.suppress(Exception):
+                connection.close()
     report = {"ok": all(c["ok"] for c in checks), "checks": checks}
     # 之後要發通知，只需在這一行後面轉送 report（email / Telegram / healthchecks.io）。
     print(json.dumps(report, ensure_ascii=False))
