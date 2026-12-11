@@ -69,10 +69,8 @@ def _normalize_rules(fare_rules_json):
 
 
 def _parse_minutes(value):
-    """把 0800／2400 四碼或 08／24 兩碼（官方 XML，整點）時刻轉成分鐘數；格式不符時回傳 None。"""
+    """把 0800／2400 四碼時刻轉成分鐘數；格式不符時回傳 None。"""
     digits = re.sub(r"\D", "", str(value or ""))
-    if len(digits) == 2:
-        digits += "00"
     if len(digits) != 4:
         return None
     minutes = int(digits[:2]) * 60 + int(digits[2:])

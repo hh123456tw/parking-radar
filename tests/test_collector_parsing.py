@@ -279,17 +279,18 @@ def xml_static_payload(monkeypatch, body=None):
     return collector.fetch_xml("https://example.test/TCMSV_alldesc.xml")
 
 
-def test_xml_two_digit_fare_times_give_exact_hourly_fee(monkeypatch):
-    """官方 XML 的時段是兩碼（08、22），整條管線必須算出單一時費，不可退回文字區間。"""
+@pytest.mark.parametrize("hour", ["12:00", "23:00"])
+def test_xml_fare_rules_never_become_exact_price(monkeypatch, hour):
+    """XML 的 FareRule 不分展覽與 WeekType，不可信；TPE0002 只顯示 PAYEX 區間（#24）。"""
     from fee_service import build_fee_summary
 
     lots = collector.parse_static(xml_static_payload(monkeypatch), {"TPE0002"})
     lot = next(row for row in lots if row["lot_id"] == "TPE0002")
 
-    night = build_fee_summary(lot["fare_rules_json"], lot["fee_info"],
-                              datetime.fromisoformat("2026-11-13T23:00:00+08:00"), "weekday")
-    assert (night["hourly_fee_value"], night["fee_confidence"]) == (40, "exact")
-    assert night["hourly_fee_label"] == "40 元／時"
+    summary = build_fee_summary(lot["fare_rules_json"], lot["fee_info"],
+                                datetime.fromisoformat(f"2026-12-09T{hour}:00+08:00"), "weekday")
+    assert summary["hourly_fee_value"] is None and summary["fee_confidence"] == "range"
+    assert summary["hourly_fee_label"] == "40～100 元／時"
 
 
 def test_xml_carries_twd97_and_converts_when_entrance_is_missing(monkeypatch):

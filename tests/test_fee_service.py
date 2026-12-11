@@ -374,29 +374,13 @@ def test_per_entry_words_in_next_clause_do_not_hide_daily_cap():
     assert result["daily_cap_label"] == "200 元"
 
 
-def hourly_at(fare, iso):
-    return build_fee_summary(fare, "", day(iso), "weekday")["hourly_fee_value"]
-
-
-def test_two_digit_xml_hours_select_matching_rule():
-    """官方 XML 時段寫成兩碼整點（08、22、24），須與四碼同樣套用。"""
+def test_weekend_only_rule_is_not_the_weekday_price():
+    """結構化規則會忽略 WeekType；週末限定的 50 元不可變成週三晚上的精確價格。"""
     fare = rules(
-        {"ParkingType": "C", "RateType": "1", "ChargeableSTime": "08",
-         "ChargeableETime": "22", "ParkingRates": "70"},
-        {"ParkingType": "C", "RateType": "1", "ChargeableSTime": "22",
-         "ChargeableETime": "08", "ParkingRates": "40"},
+        {"ParkingType": "C", "RateType": "1", "WeekType": "1,2,3,4,5",
+         "ChargeableSTime": "08", "ChargeableETime": "20", "ParkingRates": "30"},
+        {"ParkingType": "C", "RateType": "1", "WeekType": "6,7",
+         "ChargeableSTime": "00", "ChargeableETime": "24", "ParkingRates": "50"},
     )
-    assert hourly_at(fare, "2026-08-19T23:00:00+08:00") == 40
-    assert hourly_at(fare, "2026-08-19T08:00:00+08:00") == 70
-
-    all_day = rules({"ParkingType": "C", "RateType": "1", "ChargeableSTime": "00",
-                     "ChargeableETime": "24", "ParkingRates": "50"})
-    assert hourly_at(all_day, "2026-08-19T23:59:00+08:00") == 50
-
-
-@pytest.mark.parametrize("bad", ["8", "080", "0a", "ab", "", "25", "08000"])
-def test_malformed_hours_never_produce_a_structured_fee(bad):
-    """一碼、三碼、五碼、非數字或超過 24 的時段都不可當成有效規則。"""
-    fare = rules({"ParkingType": "C", "RateType": "1", "ChargeableSTime": bad,
-                  "ChargeableETime": "24", "ParkingRates": "50"})
-    assert hourly_at(fare, "2026-08-19T23:00:00+08:00") is None
+    result = build_fee_summary(fare, None, day("2026-12-09T21:00:00+08:00"), "weekday")
+    assert result["hourly_fee_value"] is None and result["fee_confidence"] != "exact"
