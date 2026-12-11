@@ -15,6 +15,7 @@ const OUTCOME_LABELS = {
   failed_no_candidates: "失敗：無候選",
   failed_database: "失敗：資料庫",
   failed_internal: "失敗：內部錯誤",
+  failed_ai: "失敗：AI 服務",
 };
 const FEEDBACK_LABELS = {
   found_space: "有，找到車位",

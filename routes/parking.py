@@ -13,6 +13,7 @@ from analytics_capture import build_query_detail, new_query_trace
 from analytics_recorder import capture_analytics, terminal
 from analytics_service import analytics_identity
 from database import fetch_history
+from routes.analytics import analytics_active
 
 bp = Blueprint("parking", __name__)
 
@@ -22,8 +23,10 @@ def query_parking():
     """解析手動或聊天輸入，交由固定函式產生可驗證的停車結果。"""
     query_started = time.perf_counter()
     request_id = str(uuid4())
+    # 總開關關閉時不算匿名雜湊；後續所有分析寫入都以雜湊為前提，因此全數略過。
     anonymous_hash = analytics_identity(
-        request.headers, current_app.config.get("ANALYTICS_HMAC_SECRET", ""))
+        request.headers, current_app.config.get("ANALYTICS_HMAC_SECRET", "")
+    ) if analytics_active() else None
     query_source = request.headers.get("X-Analytics-Source", "unknown")
     payload = request.get_json(silent=True) or {}
     query_mode = "chat" if isinstance(payload, dict) and \
