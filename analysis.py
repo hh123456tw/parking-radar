@@ -1,7 +1,7 @@
 """純分析函式：負責清洗、地獄指數、距離、推薦分組與歷史折線資料。"""
 
 from datetime import timezone
-from math import asin, cos, radians, sin, sqrt
+from math import asin, cos, degrees, radians, sin, sqrt
 from zoneinfo import ZoneInfo
 
 TAIPEI_TZ = ZoneInfo("Asia/Taipei")
@@ -72,6 +72,19 @@ def _legacy_score(current_hell, distance_m=None, radius_m=1500):
         return round(current_ease, 2)
     nearby_ease = round(max(0.0, min(100.0, 100 * (1 - distance_m / radius_m))), 2)
     return round(current_ease * 0.6 + nearby_ease * 0.4, 2)
+
+
+def bounding_box(lat, lon, radius_m):
+    """回傳完整包住 haversine_m 半徑圓的 (南, 北, 西, 東) 經緯度框，供 SQL 先行縮小範圍。
+
+    同一球體半徑下，圓的緯度範圍是 radius/R，經度範圍是 asin(sin(radius/R)/cos(lat))；
+    再放大 10% 吸收浮點誤差，精確篩選仍由 rank_candidates 的 haversine_m 決定。
+    """
+    lat, lon = float(lat), float(lon)
+    angle = radius_m / 6_371_000
+    delta_lat = degrees(angle) * 1.1
+    delta_lon = degrees(asin(min(1.0, sin(angle) / cos(radians(lat))))) * 1.1
+    return lat - delta_lat, lat + delta_lat, lon - delta_lon, lon + delta_lon
 
 
 def rank_candidates(rows, destination_lat, destination_lon, radius_m=1500):

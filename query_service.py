@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 import database
 from ai_service import TAIPEI_DISTRICTS, IntentServiceError, parse_parking_query
 from analysis import (
+    bounding_box,
     district_hell_score,
     rank_candidates,
     rank_district_candidates,
@@ -25,6 +26,7 @@ from database import (
     fetch_collector_heartbeat,
     fetch_current_lots,
     fetch_latest_snapshot_time,
+    has_current_lots,
 )
 from fee_service import build_fee_summary
 from geocoder import format_place, geocode_address, geocode_candidates, resolve_known_landmark
@@ -480,10 +482,15 @@ def run_query(payload, trace, started, *, session_state, client_version,
         freshness = (Config.FRESHNESS_MINUTES if data_status == "fresh"
                      else Config.STALE_MAX_MINUTES)
         # 已有目的地座標時以半徑篩選，不再限制行政區，避免漏掉交界對面的場站。
+        # SQL 先用包住半徑圓的經緯度框縮小列數，精確距離仍由 rank_candidates 判斷。
+        box = (bounding_box(destination["latitude"], destination["longitude"],
+                            Config.SEARCH_RADIUS_M) if destination else None)
         rows = fetch_current_lots(
             connection, None if destination else parsed.get("district"),
-            freshness)
-        if not rows and data_status != "fresh":
+            freshness, box)
+        # 框內沒有場站不代表資料過期：改問全市是否還有可用的即時場站。
+        if not rows and data_status != "fresh" and not (
+                box and has_current_lots(connection, freshness)):
             raise ParkingDataUnavailable("停車資料已超過 3 小時未更新，請稍後再試")
         if destination:
             # 一般查詢只使用即時資料與距離；歷史由使用者點擊後的專用 API 載入。

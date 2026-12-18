@@ -41,9 +41,10 @@ _REALTIME_LOTS_SQL = (
     "fare_rules_json, fee_info FROM parking_lots WHERE supports_realtime = TRUE"
 )
 # 靜態旗標不會因快照停更而改變；以官方時間仍新鮮的場站數判斷即時資料是否真的在進來。
+# 讀 parking_lots 的最新官方時間，不掃快照表，避免把查詢要用的資料擠出快取。
 _FRESH_LOTS_SQL = (
-    "SELECT COUNT(DISTINCT lot_id) AS fresh_lots FROM parking_snapshots "
-    "WHERE source_updated_at >= UTC_TIMESTAMP() - INTERVAL %s MINUTE"
+    "SELECT COUNT(*) AS fresh_lots FROM parking_lots "
+    "WHERE latest_source_updated_at >= UTC_TIMESTAMP() - INTERVAL %s MINUTE"
 )
 
 

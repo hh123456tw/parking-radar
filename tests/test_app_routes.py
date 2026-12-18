@@ -694,8 +694,9 @@ def test_address_query_does_not_filter_by_district(monkeypatch):
         "longitude": 121.5637,
     })
 
-    def current_lots(_connection, district, freshness):
+    def current_lots(_connection, district, freshness, box):
         calls.append(district)
+        assert box is not None
         return [lot_row()]
 
     monkeypatch.setattr(query_service, "fetch_current_lots", current_lots)
@@ -716,8 +717,9 @@ def test_stale_query_caps_snapshot_age(monkeypatch):
     monkeypatch.setattr(query_service, "ensure_fresh_parking_data",
                         lambda: ("stale", "目前顯示 300 分鐘前資料"))
 
-    def current_lots(_connection, district, freshness):
+    def current_lots(_connection, district, freshness, box):
         calls.append(freshness)
+        assert box is None
         return []
 
     monkeypatch.setattr(query_service, "fetch_current_lots", current_lots)
@@ -733,6 +735,36 @@ def test_stale_query_caps_snapshot_age(monkeypatch):
     assert calls == [query_service.Config.STALE_MAX_MINUTES]
     assert response.status_code == 503
     assert "3 小時" in response.get_json()["error"]
+
+
+@pytest.mark.parametrize("citywide,status", [(True, 200), (False, 503)])
+def test_stale_address_query_with_no_lots_nearby_is_not_reported_as_expired(
+        monkeypatch, citywide, status):
+    """框內沒有場站時改問全市：全市仍有資料就回空結果，全市也沒有才回 503。"""
+    asked = []
+    monkeypatch.setattr(database, "get_connection", CloseTrackingConnection)
+    monkeypatch.setattr(query_service, "ensure_fresh_parking_data",
+                        lambda: ("stale", "目前顯示 100 分鐘前資料"))
+    monkeypatch.setattr(query_service, "geocode_address", lambda *_args: {
+        "display_address": "臺北市政府", "latitude": 25.0375,
+        "longitude": 121.5637,
+    })
+    monkeypatch.setattr(query_service, "fetch_current_lots", lambda *_args: [])
+    monkeypatch.setattr(query_service, "has_current_lots",
+                        lambda _c, freshness: asked.append(freshness) or citywide)
+    client = app_module.create_app({
+        "TESTING": True, "SECRET_KEY": "test", "AUTO_REFRESH_ENABLED": True,
+    }).test_client()
+
+    response = client.post("/api/query", json={
+        "mode": "manual", "address": "臺北市信義區市府路1號",
+        "arrival_time": "2026-08-05T10:00:00+08:00",
+    })
+
+    assert asked == [query_service.Config.STALE_MAX_MINUTES]
+    assert response.status_code == status
+    if citywide:
+        assert response.get_json()["recommendations"] == []
 
 
 def no_geocoding(*_args):

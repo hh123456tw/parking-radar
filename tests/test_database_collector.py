@@ -222,18 +222,14 @@ def test_insert_snapshots_uses_bulk_parameterized_sql():
 
 
 def test_fetch_current_lots_supports_all_city_and_district_queries():
-    """每座場站以索引查最新快照，避免快照增加後掃描整張歷史表。"""
+    """即時查詢只讀 parking_lots，冷快取時不必逐場站查龐大的快照表。"""
     city_connection = SpyConnection([])
     database.fetch_current_lots(city_connection, freshness_minutes=45)
     city_sql, city_params = city_connection.spy_cursor.calls[0]
-    assert "ROW_NUMBER()" not in city_sql
-    assert "JOIN parking_snapshots s ON s.snapshot_id = (" in city_sql
-    assert "s2.lot_id = l.lot_id" in city_sql
-    assert "ORDER BY s2.captured_at DESC, s2.snapshot_id DESC" in city_sql
+    assert "parking_snapshots" not in city_sql
     # 新鮮度以官方時間判斷，不以收集時間判斷。
-    assert "s2.source_updated_at >= UTC_TIMESTAMP() - INTERVAL %s MINUTE" in city_sql
-    assert "s2.captured_at >= UTC_TIMESTAMP()" not in city_sql
-    assert "s.source_updated_at AS snapshot_updated_at" in city_sql
+    assert "l.latest_source_updated_at >= UTC_TIMESTAMP() - INTERVAL %s MINUTE" in city_sql
+    assert "l.latest_source_updated_at AS snapshot_updated_at" in city_sql
     assert "AND l.district = %s" not in city_sql
     assert city_params == (45,)
 
@@ -513,7 +509,7 @@ def test_frozen_data_reinserted_after_cleanup_is_reported_stale():
     current = SpyConnection([])
     database.fetch_current_lots(current, freshness_minutes=Config.STALE_MAX_MINUTES)
     sql, params = current.spy_cursor.calls[0]
-    assert "s2.source_updated_at >= UTC_TIMESTAMP() - INTERVAL %s MINUTE" in sql
+    assert "l.latest_source_updated_at >= UTC_TIMESTAMP() - INTERVAL %s MINUTE" in sql
     assert params == (Config.STALE_MAX_MINUTES,)
 
 
