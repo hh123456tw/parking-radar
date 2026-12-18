@@ -196,11 +196,17 @@ def fetch_xml(url, timeout=15):
 
 
 def fetch_feed(json_url, xml_url, timeout=15):
-    """同時取官方 JSON 與 XML，回傳官方時間較新的一份；只有一份成功就用那份，都失敗才拋錯。"""
+    """同時取官方 JSON 與 XML，回傳官方時間較新的一份；只有一份成功就用那份，都失敗才拋錯。
+
+    沒有任何場站的資料視為失敗：兩份都空時整輪不寫入，保留上一輪的資料。
+    """
     payloads, errors = [], []
     for fetch, url in ((fetch_json, json_url), (fetch_xml, xml_url)):
         try:
             payload = fetch(url, timeout=timeout)
+            # 官方偶爾送出時間是新的、卻沒有任何場站的空檔；採用它會把全部場站改成非即時。
+            if not payload["data"]["park"]:
+                raise ValueError("官方資料沒有任何場站")
             payloads.append((parse_source_time(payload["data"]["UPDATETIME"]), payload))
         except Exception as exc:  # 任一格式壞掉都不應擋住另一格式。
             logger.warning("官方資料下載或解析失敗 %s：%s", url, exc)

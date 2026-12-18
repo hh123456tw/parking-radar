@@ -750,8 +750,10 @@ def test_stale_address_query_with_no_lots_nearby_is_not_reported_as_expired(
         "longitude": 121.5637,
     })
     monkeypatch.setattr(query_service, "fetch_current_lots", lambda *_args: [])
-    monkeypatch.setattr(query_service, "has_current_lots",
-                        lambda _c, freshness: asked.append(freshness) or citywide)
+    city_time = datetime(2026, 8, 5, 1, 0, tzinfo=timezone.utc) if citywide else None
+    monkeypatch.setattr(query_service, "fetch_current_data_times",
+                        lambda _c, freshness: asked.append(freshness)
+                        or (city_time, city_time))
     client = app_module.create_app({
         "TESTING": True, "SECRET_KEY": "test", "AUTO_REFRESH_ENABLED": True,
     }).test_client()
@@ -764,7 +766,11 @@ def test_stale_address_query_with_no_lots_nearby_is_not_reported_as_expired(
     assert asked == [query_service.Config.STALE_MAX_MINUTES]
     assert response.status_code == status
     if citywide:
-        assert response.get_json()["recommendations"] == []
+        body = response.get_json()
+        assert body["recommendations"] == []
+        # 附近沒有場站時，資料時間仍顯示全市的時間，不是「無資料」。
+        assert body["official_updated_at"] == "2026-08-05T09:00:00+08:00"
+        assert body["collected_at"] == "2026-08-05T09:00:00+08:00"
 
 
 def no_geocoding(*_args):

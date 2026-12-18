@@ -231,8 +231,8 @@ def test_xml_without_updatetime_is_an_error(monkeypatch):
         collector.fetch_xml("https://example.test/bad.xml")
 
 
-def feed(time_text):
-    return {"data": {"UPDATETIME": time_text, "park": []}}
+def feed(time_text, parks=({"id": "A"},)):
+    return {"data": {"UPDATETIME": time_text, "park": list(parks)}}
 
 
 def test_fetch_feed_picks_the_newer_official_time(monkeypatch):
@@ -259,6 +259,23 @@ def test_fetch_feed_falls_back_when_one_format_fails(monkeypatch):
     monkeypatch.setattr(collector, "fetch_json", lambda *_a, **_k: feed(old))
     monkeypatch.setattr(collector, "fetch_xml", broken)
     assert collector.fetch_feed("j", "x")["data"]["UPDATETIME"].startswith("Mon Oct 19")
+
+
+def test_fetch_feed_skips_a_newer_feed_with_no_lots(monkeypatch):
+    """#26：XML 時間較新但沒有任何場站時改用 JSON，不可把全部場站改成非即時。"""
+    old, new = "Mon Oct 19 10:26:00 CST 2026", "Fri Nov 13 14:25:00 CST 2026"
+    monkeypatch.setattr(collector, "fetch_json", lambda *_a, **_k: feed(old))
+    monkeypatch.setattr(collector, "fetch_xml", lambda *_a, **_k: feed(new, parks=()))
+    assert collector.fetch_feed("j", "x")["data"]["UPDATETIME"] == old
+
+
+def test_fetch_feed_raises_when_every_feed_is_empty(monkeypatch):
+    """兩份都沒有場站時整輪失敗，由健康檢查報警，而不是寫入空資料。"""
+    empty = feed("Fri Nov 13 14:25:00 CST 2026", parks=())
+    monkeypatch.setattr(collector, "fetch_json", lambda *_a, **_k: empty)
+    monkeypatch.setattr(collector, "fetch_xml", lambda *_a, **_k: empty)
+    with pytest.raises(RuntimeError, match="JSON 與 XML"):
+        collector.fetch_feed("j", "x")
 
 
 def test_fetch_feed_raises_when_both_formats_fail(monkeypatch):

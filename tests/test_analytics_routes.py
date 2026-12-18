@@ -251,6 +251,8 @@ def test_no_ranked_candidates_records_failed_no_candidates(monkeypatch):
     written = []
     app.extensions["analytics_writer"] = written.append
     monkeypatch.setattr(query_service, "fetch_current_lots", lambda *_args: [])
+    monkeypatch.setattr(query_service, "fetch_current_data_times",
+                        lambda *_args: (None, None))
 
     response = app.test_client().post(
         "/api/query", json=manual_payload(), headers=analytics_headers())
@@ -271,6 +273,8 @@ def test_no_candidates_query_keeps_200_empty_groups_contract(monkeypatch):
     app = make_analytics_app(monkeypatch)
     monkeypatch.setattr(database, "get_connection", CloseTrackingConnection)
     monkeypatch.setattr(query_service, "fetch_current_lots", lambda *_args: [])
+    monkeypatch.setattr(query_service, "fetch_current_data_times",
+                        lambda *_args: (None, None))
 
     response = app.test_client().post("/api/query", json=manual_payload())
 

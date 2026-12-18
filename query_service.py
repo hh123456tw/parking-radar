@@ -24,9 +24,9 @@ from collector import collect_once
 from config import Config
 from database import (
     fetch_collector_heartbeat,
+    fetch_current_data_times,
     fetch_current_lots,
     fetch_latest_snapshot_time,
-    has_current_lots,
 )
 from fee_service import build_fee_summary
 from geocoder import format_place, geocode_address, geocode_candidates, resolve_known_landmark
@@ -488,9 +488,15 @@ def run_query(payload, trace, started, *, session_state, client_version,
         rows = fetch_current_lots(
             connection, None if destination else parsed.get("district"),
             freshness, box)
-        # 框內沒有場站不代表資料過期：改問全市是否還有可用的即時場站。
-        if not rows and data_status != "fresh" and not (
-                box and has_current_lots(connection, freshness)):
+        official_data_at = max((row["snapshot_updated_at"] for row in rows
+                                if row.get("snapshot_updated_at") is not None),
+                               default=None)
+        collected_at = max((row["captured_at"] for row in rows), default=None)
+        # 方框內沒有場站不代表資料過期：改用全市的資料時間，畫面也不會顯示「無資料」。
+        if not rows and box:
+            official_data_at, collected_at = fetch_current_data_times(
+                connection, freshness)
+        if not rows and data_status != "fresh" and official_data_at is None:
             raise ParkingDataUnavailable("停車資料已超過 3 小時未更新，請稍後再試")
         if destination:
             # 一般查詢只使用即時資料與距離；歷史由使用者點擊後的專用 API 載入。
@@ -550,13 +556,8 @@ def run_query(payload, trace, started, *, session_state, client_version,
             destination_label=(parsed.get("destination_label")
                                if parsed.get("address") else None),
             destination_at=datetime.now(timezone.utc).isoformat())
-        trace["collected_at"] = max(
-            (row["captured_at"] for row in rows), default=None)
-        trace["official_data_at"] = max(
-            (row.get("snapshot_updated_at") for row in rows
-             if row.get("snapshot_updated_at") is not None),
-            default=None,
-        )
+        trace["collected_at"] = collected_at
+        trace["official_data_at"] = official_data_at
         collected_at = taipei_iso(trace["collected_at"])
         official_updated_at = taipei_iso(trace["official_data_at"])
         total_ms = round((time.perf_counter() - started) * 1000)
