@@ -139,6 +139,14 @@ sudo -u parking "$RELEASE/.venv/bin/python" -m py_compile \
 test -f "$RELEASE/templates/sw.js"
 test -f "$RELEASE/static/vendor/leaflet/leaflet.js"
 
+# 從 migration 到新版啟動，collector 不得寫入：舊版寫的快照不會更新 migration 回填的欄位。
+# crontab 以同一把鎖執行 collector；這裡等正在跑的那輪結束，之後的輪次排隊到解鎖。
+install -d -m 770 -o root -g parking /var/lib/parking-radar
+exec 8>>/var/lib/parking-radar/collector.lock
+chown root:parking /var/lib/parking-radar/collector.lock
+chmod 660 /var/lib/parking-radar/collector.lock
+flock -w 300 8 || { echo "COLLECTOR_BUSY" >&2; false; }
+
 # 舊版也能在新增欄位後照常運作；migration 失敗時尚未切換，舊版繼續服務。
 # 以 parking 身分執行：root 不執行 parking 可改寫的內容。
 sudo -u parking bash -c "cd $RELEASE && .venv/bin/python apply_migrations.py"
@@ -149,6 +157,7 @@ systemctl stop parking-radar
 mv "$APP" "$ROLLBACK"
 mv "$RELEASE" "$APP"
 systemctl start parking-radar
+flock -u 8
 
 healthy=0
 for _ in $(seq 1 30); do
