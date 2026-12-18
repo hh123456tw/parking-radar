@@ -185,31 +185,58 @@ def iter_snapshot_archive_rows(connection, start_utc, end_utc,
             yield from rows
 
 
-def fetch_current_lots(connection, district=None, freshness_minutes=45):
+# 只取呼叫端（query_service、analysis、fee_service、walking_service）讀的欄位：
+# PyMySQL 解碼成本與列數 × 欄數成正比。
+_CURRENT_LOT_COLUMNS = """
+    l.lot_id, l.lot_name, l.district, l.address, l.operator_type,
+    l.total_spaces, l.fee_info, l.fare_rules_json,
+    l.facility_type, l.facility_source, l.service_time,
+    l.latitude, l.longitude,
+    l.latest_available_spaces AS available_spaces,
+    l.latest_source_updated_at AS snapshot_updated_at,
+    l.latest_captured_at AS captured_at
+"""
+_CURRENT_LOT_FILTER = """
+    FROM parking_lots l
+    WHERE l.supports_realtime = TRUE
+      AND l.latest_source_updated_at IS NOT NULL
+"""
+
+
+def _current_lot_conditions(freshness_minutes):
+    if freshness_minutes is None:
+        return "", []
+    # 以官方時間判斷新鮮度，凍結資料即使剛寫入也視為過期。
+    return (" AND l.latest_source_updated_at >= "
+            "UTC_TIMESTAMP() - INTERVAL %s MINUTE", [freshness_minutes])
+
+
+def fetch_current_lots(connection, district=None, freshness_minutes=45, box=None):
     """取得每場站最新快照；只讀 parking_lots，不受快照表快取狀態影響。
 
-    freshness_minutes=None 時允許舊資料。
+    freshness_minutes=None 時允許舊資料。box=(南, 北, 西, 東) 時只取框內場站。
     """
-    sql = """
-        SELECT l.*, l.latest_available_spaces AS available_spaces,
-               l.latest_source_updated_at AS snapshot_updated_at,
-               l.latest_captured_at AS captured_at
-        FROM parking_lots l
-        WHERE l.supports_realtime = TRUE
-          AND l.latest_source_updated_at IS NOT NULL
-    """
-    params = []
-    if freshness_minutes is not None:
-        # 以官方時間判斷新鮮度，凍結資料即使剛寫入也視為過期。
-        sql += (" AND l.latest_source_updated_at >= "
-                "UTC_TIMESTAMP() - INTERVAL %s MINUTE")
-        params.append(freshness_minutes)
+    conditions, params = _current_lot_conditions(freshness_minutes)
+    sql = "SELECT" + _CURRENT_LOT_COLUMNS + _CURRENT_LOT_FILTER + conditions
     if district:
         sql += " AND l.district = %s"
         params.append(district)
+    if box is not None:
+        sql += (" AND l.latitude BETWEEN %s AND %s"
+                " AND l.longitude BETWEEN %s AND %s")
+        params.extend(box)
     with connection.cursor() as cursor:
         cursor.execute(sql, tuple(params))
         return list(cursor.fetchall())
+
+
+def has_current_lots(connection, freshness_minutes):
+    """全市是否還有任何可用的即時場站；區分「附近沒有」與「資料過期」。"""
+    conditions, params = _current_lot_conditions(freshness_minutes)
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT 1 AS found" + _CURRENT_LOT_FILTER + conditions
+                       + " LIMIT 1", tuple(params))
+        return bool(list(cursor.fetchall()))
 
 
 def delete_snapshot_range_batch(connection, start_utc, end_utc,
