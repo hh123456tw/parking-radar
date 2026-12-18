@@ -45,6 +45,10 @@ class Cursor:
     def fetchall(self):
         return [dict(row) for row in self.result.fetchall()]
 
+    def fetchone(self):
+        rows = self.fetchall()
+        return rows[0] if rows else None
+
 
 class Connection:
     def __init__(self):
@@ -195,10 +199,11 @@ def test_bounding_box_excludes_lots_outside_and_keeps_circle_edge():
         "NORTH_EDGE", "EAST_EDGE"}
 
 
-def test_has_current_lots_distinguishes_nothing_nearby_from_expired_data():
+def test_current_data_times_are_citywide_and_none_when_all_expired():
     connection = Connection()
-    assert database.has_current_lots(connection, 180) is False
+    assert database.fetch_current_data_times(connection, 180) == (None, None)
     collect(connection, 1, ("A", 5, 240))
-    assert database.has_current_lots(connection, 180) is False
+    assert database.fetch_current_data_times(connection, 180) == (None, None)
     collect(connection, 1, ("B", 5, 10))
-    assert database.has_current_lots(connection, 180) is True
+    official, collected = database.fetch_current_data_times(connection, 180)
+    assert (official, collected) == (at(10), at(1))

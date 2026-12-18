@@ -230,13 +230,19 @@ def fetch_current_lots(connection, district=None, freshness_minutes=45, box=None
         return list(cursor.fetchall())
 
 
-def has_current_lots(connection, freshness_minutes):
-    """全市是否還有任何可用的即時場站；區分「附近沒有」與「資料過期」。"""
+def fetch_current_data_times(connection, freshness_minutes):
+    """全市可用即時場站的最新官方時間與抓取時間；沒有時兩者皆為 None。
+
+    方框查詢只讀到附近場站，畫面上的資料時間與「資料過期」判斷都要看全市。
+    """
     conditions, params = _current_lot_conditions(freshness_minutes)
     with connection.cursor() as cursor:
-        cursor.execute("SELECT 1 AS found" + _CURRENT_LOT_FILTER + conditions
-                       + " LIMIT 1", tuple(params))
-        return bool(list(cursor.fetchall()))
+        cursor.execute(
+            "SELECT MAX(l.latest_source_updated_at) AS official_data_at,"
+            " MAX(l.latest_captured_at) AS collected_at"
+            + _CURRENT_LOT_FILTER + conditions, tuple(params))
+        row = cursor.fetchone()
+    return row["official_data_at"], row["collected_at"]
 
 
 def delete_snapshot_range_batch(connection, start_utc, end_utc,
