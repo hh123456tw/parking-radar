@@ -169,3 +169,24 @@ def test_migrations_run_as_parking_before_switch():
     assert DEPLOY.index("BACKUP_OK=1") < DEPLOY.index(line) < DEPLOY.index("SWITCHED=1")
     # mysql 命令列的 \! 能執行系統命令；root 不得以它執行打包檔內的 SQL。
     assert not re.search(r"^\s*mysql\s", DEPLOY, re.M)
+
+
+def test_collector_is_locked_out_from_migration_until_new_version_starts():
+    """舊版 collector 在回填後寫入的快照不會更新最新空位欄位，所以部署期間不能跑。"""
+    lock_path = "/var/lib/parking-radar/collector.lock"
+    take = DEPLOY.index("flock -w 300 8")
+    assert DEPLOY.index(f"exec 8>>{lock_path}") < take
+    migrate = DEPLOY.index("cd $RELEASE && .venv/bin/python apply_migrations.py")
+    assert take < migrate < DEPLOY.index("SWITCHED=1")
+    # 健康檢查與資料庫檢查都過才解鎖；之前失敗會回滾，回滾期間仍不能讓 collector 跑。
+    assert DEPLOY.index('echo "HEALTH_OK"') < DEPLOY.index("flock -u 8")
+    assert DEPLOY.index("DB_OK") < DEPLOY.index("flock -u 8")
+    # parking 可寫的目錄能讓它替換鎖檔（換 inode、符號連結、FIFO）。
+    assert "install -d -m 755 -o root -g root /var/lib/parking-radar" in DEPLOY
+    crontab = (ROOT / "deploy" / "parking-radar.crontab").read_text(encoding="utf-8")
+    collector_lines = [line for line in crontab.splitlines()
+                       if "collector.py" in line and not line.startswith("#")]
+    assert len(collector_lines) == 1
+    line = collector_lines[0]
+    # 先拿鎖再 cd：cd 在鎖外會停在被換掉的舊版目錄，跑舊程式。
+    assert line.index(f"flock -w 600 {lock_path}") < line.index("cd /opt/parking-hell")

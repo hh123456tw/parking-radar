@@ -139,6 +139,15 @@ sudo -u parking "$RELEASE/.venv/bin/python" -m py_compile \
 test -f "$RELEASE/templates/sw.js"
 test -f "$RELEASE/static/vendor/leaflet/leaflet.js"
 
+# 從 migration 到新版啟動，collector 不得寫入：舊版寫的快照不會更新 migration 回填的欄位。
+# crontab 以同一把鎖執行 collector；這裡等正在跑的那輪結束，之後的輪次排隊到解鎖。
+# 目錄與鎖檔都屬 root、parking 只能讀：parking 不能把鎖檔換成別的 inode、符號連結或 FIFO。
+# flock 以唯讀開檔也能上鎖。失敗回滾時鎖持有到腳本結束。
+install -d -m 755 -o root -g root /var/lib/parking-radar
+exec 8>>/var/lib/parking-radar/collector.lock
+chmod 644 /var/lib/parking-radar/collector.lock
+flock -w 300 8 || { echo "COLLECTOR_BUSY" >&2; false; }
+
 # 舊版也能在新增欄位後照常運作；migration 失敗時尚未切換，舊版繼續服務。
 # 以 parking 身分執行：root 不執行 parking 可改寫的內容。
 sudo -u parking bash -c "cd $RELEASE && .venv/bin/python apply_migrations.py"
@@ -163,6 +172,7 @@ echo "HEALTH_OK"
 
 # 冒煙測試只驗證本機可控的部分：新版能連上資料庫。不依賴官方資料是否更新。
 sudo -u parking bash -c "cd $APP && .venv/bin/python -c 'import database; c=database.get_connection(); c.cursor().execute(\"SELECT 1\"); c.close(); print(\"DB_OK\")'"
+flock -u 8
 
 # 官方資料解析只提示：官方來源停擺或格式異常時不應讓部署回滾。
 sudo -u parking bash -c "cd $APP && .venv/bin/python -c 'import collector, datetime; p=collector.fetch_json(collector.DYNAMIC_URL); print(\"PARSE_OK\", len(collector.parse_dynamic(p, datetime.datetime.now(datetime.timezone.utc))))'"   || echo "WARN_OFFICIAL_FEED_PARSE_FAILED (not rolling back)"
