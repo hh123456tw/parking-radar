@@ -13,10 +13,12 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 base, out, kind, *args = sys.argv[1:]
-arrival = (datetime.now(timezone(timedelta(hours=8))) + timedelta(minutes=10)).isoformat(timespec="seconds")
+taipei = timezone(timedelta(hours=8))
+arrival = (datetime.now(taipei) + timedelta(minutes=10)).isoformat(timespec="seconds")
 payload = {"mode": "manual", "arrival_time": arrival}
 if kind == "coords":
-    payload |= {"latitude": float(args[0]), "longitude": float(args[1]), "destination_label": "verify"}
+    payload |= {"latitude": float(args[0]), "longitude": float(args[1]),
+                "destination_label": "verify"}
 elif kind == "address":
     payload["address"] = args[0]
 elif kind == "district":
@@ -37,9 +39,10 @@ elapsed = round((time.perf_counter() - started) * 1000)
 out_dir = Path(out)
 out_dir.mkdir(parents=True, exist_ok=True)
 name = f"query-{kind}-{datetime.now():%H%M%S%f}.json"
-(out_dir / name).write_text(json.dumps({"request": payload, "status": status, "elapsed_ms": elapsed,
-                                         "response": body}, ensure_ascii=False, indent=2), encoding="utf-8")
-groups = {k: len(body[k]) for k in ("recommendations", "other_recommended", "warning") if isinstance(body.get(k), list)}
+evidence = {"request": payload, "status": status, "elapsed_ms": elapsed, "response": body}
+(out_dir / name).write_text(json.dumps(evidence, ensure_ascii=False, indent=2), encoding="utf-8")
+groups = {k: len(body[k]) for k in ("recommendations", "other_recommended", "warning")
+          if isinstance(body.get(k), list)}
 print(json.dumps({"status": status, "elapsed_ms": elapsed, "groups": groups,
                   "official_updated_at": body.get("official_updated_at"),
                   "collected_at": body.get("collected_at"), "data_status": body.get("data_status"),
