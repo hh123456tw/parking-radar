@@ -73,12 +73,23 @@ def upsert_parking_lots(connection, lots):
 
 
 def insert_snapshots(connection, snapshots):
-    """批次新增快照；同場站與官方時間重複時不重複累積。"""
+    """批次新增快照，並在同一交易更新 parking_lots 的最新格數；回傳快照受影響列數。
+
+    同場站與官方時間重複時不重複累積。最新格數只在官方時間更新時前進，
+    官方時間不變時保留第一次收到的 captured_at，與快照表去重一致。
+    """
     sql = """
         INSERT INTO parking_snapshots
             (lot_id, available_spaces, source_updated_at, captured_at)
         VALUES (%s, %s, %s, %s)
         ON DUPLICATE KEY UPDATE lot_id = VALUES(lot_id)
+    """
+    latest_sql = """
+        UPDATE parking_lots
+        SET latest_available_spaces = %s, latest_source_updated_at = %s,
+            latest_captured_at = %s
+        WHERE lot_id = %s
+          AND (latest_source_updated_at IS NULL OR latest_source_updated_at < %s)
     """
     values = [(
         row["lot_id"], row["available_spaces"],
@@ -86,7 +97,11 @@ def insert_snapshots(connection, snapshots):
     ) for row in snapshots]
     with connection.cursor() as cursor:
         cursor.executemany(sql, values)
-        return cursor.rowcount
+        inserted = cursor.rowcount
+        cursor.executemany(latest_sql, [
+            (spaces, source_at, captured_at, lot_id, source_at)
+            for lot_id, spaces, source_at, captured_at in values])
+        return inserted
 
 
 def fetch_latest_snapshot_time(connection):
@@ -171,30 +186,24 @@ def iter_snapshot_archive_rows(connection, start_utc, end_utc,
 
 
 def fetch_current_lots(connection, district=None, freshness_minutes=45):
-    """取得每場站最新有效快照；freshness_minutes=None 時允許舊資料。"""
-    freshness_sql = ""
+    """取得每場站最新快照；只讀 parking_lots，不受快照表快取狀態影響。
+
+    freshness_minutes=None 時允許舊資料。
+    """
+    sql = """
+        SELECT l.*, l.latest_available_spaces AS available_spaces,
+               l.latest_source_updated_at AS snapshot_updated_at,
+               l.latest_captured_at AS captured_at
+        FROM parking_lots l
+        WHERE l.supports_realtime = TRUE
+          AND l.latest_source_updated_at IS NOT NULL
+    """
     params = []
     if freshness_minutes is not None:
-        freshness_sql = (
-            # 以官方時間判斷新鮮度，凍結資料即使剛寫入也視為過期。
-            "AND s2.source_updated_at >= UTC_TIMESTAMP() - INTERVAL %s MINUTE"
-        )
+        # 以官方時間判斷新鮮度，凍結資料即使剛寫入也視為過期。
+        sql += (" AND l.latest_source_updated_at >= "
+                "UTC_TIMESTAMP() - INTERVAL %s MINUTE")
         params.append(freshness_minutes)
-    sql = """
-        SELECT l.*, s.available_spaces,
-               s.source_updated_at AS snapshot_updated_at,
-               s.captured_at
-        FROM parking_lots l
-        JOIN parking_snapshots s ON s.snapshot_id = (
-            SELECT s2.snapshot_id
-            FROM parking_snapshots s2
-            WHERE s2.lot_id = l.lot_id
-              {freshness_sql}
-            ORDER BY s2.captured_at DESC, s2.snapshot_id DESC
-            LIMIT 1
-        )
-        WHERE l.supports_realtime = TRUE
-    """.format(freshness_sql=freshness_sql)
     if district:
         sql += " AND l.district = %s"
         params.append(district)

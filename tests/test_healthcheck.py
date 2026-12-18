@@ -23,7 +23,7 @@ class FakeCursor:
         self.sql = sql
 
     def fetchall(self):
-        if "parking_snapshots" in self.sql:
+        if "fresh_lots" in self.sql:
             return [{"fresh_lots": self.fresh}]
         return self.rows
 
@@ -123,15 +123,13 @@ def sqlite_connection(fresh, stale):
     db.row_factory = sqlite3.Row
     db.executescript(
         "CREATE TABLE parking_lots (lot_id TEXT, supports_realtime BOOLEAN, latitude REAL,"
-        " longitude REAL, fare_rules_json TEXT, fee_info TEXT);"
-        "CREATE TABLE parking_snapshots (lot_id TEXT, source_updated_at TEXT);")
-    db.executemany("INSERT INTO parking_lots VALUES (?, TRUE, 25.03, 121.56, NULL, ?)",
-                   [(str(i), EXACT) for i in range(fresh + stale)])
+        " longitude REAL, fare_rules_json TEXT, fee_info TEXT,"
+        " latest_source_updated_at TEXT);")
     now = datetime.now(timezone.utc)
     for i in range(fresh + stale):
         age = timedelta(minutes=5) if i < fresh else timedelta(hours=4)
-        db.execute("INSERT INTO parking_snapshots VALUES (?, ?)",
-                   (str(i), (now - age).strftime("%Y-%m-%d %H:%M:%S")))
+        db.execute("INSERT INTO parking_lots VALUES (?, TRUE, 25.03, 121.56, NULL, ?, ?)",
+                   (str(i), EXACT, (now - age).strftime("%Y-%m-%d %H:%M:%S")))
 
     class Cursor:
         def __enter__(self):

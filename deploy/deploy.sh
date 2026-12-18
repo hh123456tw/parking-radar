@@ -2,7 +2,7 @@
 # 在伺服器上以 root 執行：sudo bash deploy.sh <sha>
 # 前置：先把 git archive 產生的 /tmp/parking-radar-<sha>.tar.gz 上傳到伺服器。
 # 流程：備份資料庫 → 建立新版目錄 → 切換 → 健康檢查與資料庫連線檢查；任何一步失敗自動換回舊版。
-# 只處理程式變更；需要資料庫 migration 時請另外執行並先備份。
+# 備份後、切換前依檔名順序套用 migrations/*.sql；每個 migration 都必須可重複執行。
 set -Eeuo pipefail
 
 APP="/opt/parking-hell"
@@ -135,9 +135,13 @@ sudo -u parking "$RELEASE/.venv/bin/python" -m pip install --disable-pip-version
 sudo -u parking "$RELEASE/.venv/bin/python" -m py_compile \
   "$RELEASE/app.py" "$RELEASE/query_service.py" "$RELEASE/analytics_recorder.py" \
   "$RELEASE"/routes/*.py "$RELEASE/collector.py" "$RELEASE/fee_service.py" \
-  "$RELEASE/snapshot_archive.py" "$RELEASE/config.py"
+  "$RELEASE/snapshot_archive.py" "$RELEASE/config.py" "$RELEASE/apply_migrations.py"
 test -f "$RELEASE/templates/sw.js"
 test -f "$RELEASE/static/vendor/leaflet/leaflet.js"
+
+# 舊版也能在新增欄位後照常運作；migration 失敗時尚未切換，舊版繼續服務。
+# 以 parking 身分執行：root 不執行 parking 可改寫的內容。
+sudo -u parking bash -c "cd $RELEASE && .venv/bin/python apply_migrations.py"
 
 # 從停止服務開始就算切換：之後任何失敗都要還原舊版並重新啟動。
 SWITCHED=1

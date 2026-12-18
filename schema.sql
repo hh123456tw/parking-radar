@@ -18,6 +18,10 @@ CREATE TABLE IF NOT EXISTS parking_lots (
     longitude DECIMAL(10, 7),
     supports_realtime BOOLEAN NOT NULL DEFAULT FALSE,
     source_updated_at DATETIME NULL,
+    -- 最新一筆快照的副本，讓即時查詢不必讀龐大的 parking_snapshots。
+    latest_available_spaces INT NULL,
+    latest_source_updated_at DATETIME NULL,
+    latest_captured_at DATETIME NULL,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
         ON UPDATE CURRENT_TIMESTAMP,
     INDEX idx_lots_district (district)

@@ -161,3 +161,11 @@ def test_installers_verify_every_resolved_source_file():
         for line in text.splitlines():
             if line.startswith("install -m"):
                 assert "$SRC/" not in line
+
+
+def test_migrations_run_as_parking_before_switch():
+    """新版讀新欄位，migration 必須在切換前跑完；失敗時舊版繼續服務。"""
+    line = 'sudo -u parking bash -c "cd $RELEASE && .venv/bin/python apply_migrations.py"'
+    assert DEPLOY.index("BACKUP_OK=1") < DEPLOY.index(line) < DEPLOY.index("SWITCHED=1")
+    # mysql 命令列的 \! 能執行系統命令；root 不得以它執行打包檔內的 SQL。
+    assert not re.search(r"^\s*mysql\s", DEPLOY, re.M)
