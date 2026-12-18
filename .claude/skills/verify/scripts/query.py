@@ -27,14 +27,20 @@ else:
     sys.exit("kind must be coords|address|district")
 request = urllib.request.Request(
     base.rstrip("/") + "/api/query", data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+    # Cloudflare 以 1010 擋下 Python 預設的 User-Agent，正式機必須帶明確的 UA。
     headers={"Content-Type": "application/json; charset=utf-8", "X-Client-Version": "2",
-             "X-Analytics-Source": "verify"}, method="POST")
+             "X-Analytics-Source": "verify", "User-Agent": "parking-radar-verify/1.0"},
+    method="POST")
 started = time.perf_counter()
 try:
     with urllib.request.urlopen(request, timeout=60) as response:
         status, body = response.status, json.load(response)
 except urllib.error.HTTPError as exc:
-    status, body = exc.code, json.loads(exc.read() or b"{}")
+    raw = exc.read().decode("utf-8", "replace")
+    try:
+        status, body = exc.code, json.loads(raw or "{}")
+    except json.JSONDecodeError:  # 代理或 WAF 的錯誤頁不是 JSON，原文留作證據。
+        status, body = exc.code, {"error": raw[:500]}
 elapsed = round((time.perf_counter() - started) * 1000)
 out_dir = Path(out)
 out_dir.mkdir(parents=True, exist_ok=True)

@@ -24,4 +24,5 @@ What keeps the live site correct between deploys: the collector every 15 minutes
 - Never print `.env` values. `prod.sh` only counts matching lines.
 - `/root/.my.cnf` holds the MariaDB root password under `[mysql]`, so only the `mysql` client reads it. A `[client]` section there broke a deploy on 2026-12-18 (mysqldump took root's password for `parking_app`).
 - `'snapshots': -1` in the collector log means that round wrote nothing. One round around 17:45 UTC on 2026-12-18 did this. The cause was not established.
+- Cloudflare answers 403 `error code: 1010` to Python's default User-Agent. `query.py` sends `parking-radar-verify/1.0`; any new script must set a User-Agent too.
 - Telegram alerts are silent until `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` are in the VM `.env`.
